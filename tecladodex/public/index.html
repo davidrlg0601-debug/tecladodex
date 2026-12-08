@@ -2,66 +2,174 @@
 <html lang="pt">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
 <title>Teclado Dex</title>
 <style>
   :root { color-scheme: dark; }
-  * { box-sizing: border-box; }
-  body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: #0b0b0f; color: #fff;
-         font: 16px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
-  main { width: min(360px, 90vw); padding: 32px 28px; text-align: center; border-radius: 28px;
-         background: rgba(255,255,255,.07); border: 1px solid rgba(255,255,255,.12); backdrop-filter: blur(20px); }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { height: 100%; }
+  body { margin: 0; background: #0b0b0f; color: #fff; font: 16px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+  [hidden] { display: none !important; }
+  #pair { min-height: 100%; display: grid; place-items: center; }
+  .card { width: min(360px, 90vw); padding: 32px 28px; text-align: center; border-radius: 28px;
+          background: rgba(255,255,255,.07); border: 1px solid rgba(255,255,255,.12); backdrop-filter: blur(20px); }
   h1 { margin: 0 0 6px; font-size: 26px; }
   p { margin: 0 0 22px; color: rgba(255,255,255,.6); font-size: 14px; }
   input { width: 100%; padding: 14px; margin-bottom: 14px; border-radius: 14px; border: 1px solid rgba(255,255,255,.15);
           background: rgba(255,255,255,.08); color: #fff; font: 600 30px ui-monospace, Menlo, monospace; text-align: center; letter-spacing: 4px; outline: none; }
   input:focus { border-color: #0a84ff; }
-  button { width: 100%; padding: 14px; border: 0; border-radius: 14px; background: #0a84ff; color: #fff; font: 600 16px inherit; cursor: pointer; }
+  button { padding: 14px; border: 0; border-radius: 14px; background: #0a84ff; color: #fff; font: 600 16px inherit; cursor: pointer; }
   button:active { transform: scale(.98); }
+  #go { width: 100%; }
   #status { margin: 18px 0 0; font-size: 14px; }
   .ok { color: #30d158; } .err { color: #ff453a; }
+
+  #ctl { height: 100%; display: flex; flex-direction: column; padding: 14px; gap: 12px; }
+  #bar { display: flex; align-items: center; gap: 10px; }
+  #bar #st { flex: 1; font-size: 14px; }
+  #bar button { padding: 10px 16px; font-size: 14px; background: rgba(255,255,255,.12); }
+  #pad { flex: 1; border-radius: 28px; display: grid; place-items: center; text-align: center; padding: 24px; touch-action: none; user-select: none;
+         background: rgba(255,255,255,.06); border: 1px solid rgba(255,255,255,.12); color: rgba(255,255,255,.45); cursor: pointer; }
+  #pad.lock { border-color: #0a84ff; color: rgba(255,255,255,.7); cursor: none; }
+  #sink { position: fixed; left: 0; top: 0; width: 1px; height: 1px; opacity: 0; border: 0; padding: 0; resize: none; }
 </style>
 </head>
 <body>
-<main>
-  <h1>Teclado Dex</h1>
-  <p>Escreve o código que aparece no Desk, no teu iPhone.</p>
-  <input id="code" inputmode="numeric" maxlength="7" placeholder="000 000" autocomplete="off" autofocus>
-  <button id="go">Ligar</button>
-  <div id="status">Desligado</div>
-</main>
+
+<div id="pair">
+  <div class="card">
+    <h1>Teclado Dex</h1>
+    <p>Escreve o código que aparece no Desk, no teu iPhone.</p>
+    <input id="code" inputmode="numeric" maxlength="7" placeholder="000 000" autocomplete="off" autofocus>
+    <button id="go">Ligar</button>
+    <div id="status">Desligado</div>
+  </div>
+</div>
+
+<div id="ctl" hidden>
+  <div id="bar">
+    <span id="st">Ligado</span>
+    <button id="kb">Teclado</button>
+    <button id="off">Desligar</button>
+  </div>
+  <div id="pad">
+    <div>
+      <b>Trackpad</b><br><br>
+      PC: clica aqui para controlar o rato (Esc para sair)<br>
+      Telemóvel: desliza para mover, toca para clicar,<br>dois dedos para scroll ou botão direito<br><br>
+      O que escreveres vai para o Desk
+    </div>
+  </div>
+  <textarea id="sink" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false"></textarea>
+</div>
 
 <script>
 const $ = id => document.getElementById(id);
-let ws = null;
+let ws = null, manual = false, retry = null, beat = null;
 
 // Se abrires o ficheiro diretamente no PC, usa o endereço do teu site.
 const HOST = location.protocol === "file:" ? "tecladodex.dcreated.workers.dev" : location.host;
 const PROTO = location.protocol === "http:" ? "ws" : "wss";
 
-function setStatus(text, cls) { $("status").textContent = text; $("status").className = cls || ""; }
+function setStatus(text, cls) { $("status").textContent = text; $("status").className = cls || ""; $("st").textContent = text; $("st").className = cls || ""; }
+function send(o) { if (ws && ws.readyState === 1) ws.send(JSON.stringify(o)); }
 
+// ---------- ligação ----------
 function connect() {
   const code = $("code").value.replace(/\D/g, "");
   if (code.length !== 6) return setStatus("O código tem 6 dígitos.", "err");
+  localStorage.setItem("dexcode", code);
+  manual = false; clearTimeout(retry);
   setStatus("A ligar…");
   ws = new WebSocket(`${PROTO}://${HOST}/ws?room=${code}&role=pc`);
-  ws.onopen = () => { setStatus("Ligado — à espera do iPhone", "ok"); $("go").textContent = "Desligar"; };
+  ws.onopen = () => {
+    setStatus("Ligado — à espera do iPhone", "ok");
+    $("pair").hidden = true; $("ctl").hidden = false; $("sink").focus();
+    clearInterval(beat); beat = setInterval(() => send({ t: "ping" }), 25000);
+  };
   ws.onmessage = e => {
     try {
       const m = JSON.parse(e.data);
       if (m.t === "peer") setStatus(m.n > 0 ? "Ligado ao iPhone ✓" : "Ligado — à espera do iPhone", "ok");
     } catch {}
   };
-  ws.onerror = () => setStatus("Falha na ligação.", "err");
-  ws.onclose = () => { if ($("status").className !== "err") setStatus("Desligado"); $("go").textContent = "Ligar"; ws = null; };
+  ws.onerror = () => {};
+  ws.onclose = () => {
+    clearInterval(beat); ws = null;
+    if (manual) { $("ctl").hidden = true; $("pair").hidden = false; setStatus("Desligado"); }
+    else { setStatus("Ligação perdida — a tentar de novo…", "err"); retry = setTimeout(connect, 2000); }
+  };
 }
+function disconnect() { manual = true; clearTimeout(retry); if (ws) ws.close(); else { $("ctl").hidden = true; $("pair").hidden = false; setStatus("Desligado"); } }
 
-$("go").onclick = () => ws ? ws.close() : connect();
-$("code").addEventListener("keydown", e => { if (e.key === "Enter") $("go").click(); });
+$("go").onclick = connect;
+$("off").onclick = disconnect;
+$("code").addEventListener("keydown", e => { if (e.key === "Enter") connect(); });
 $("code").addEventListener("input", e => {
   const d = e.target.value.replace(/\D/g, "").slice(0, 6);
   e.target.value = d.length > 3 ? d.slice(0, 3) + " " + d.slice(3) : d;
+});
+const saved = localStorage.getItem("dexcode");
+if (saved) $("code").value = saved.slice(0, 3) + " " + saved.slice(3);
+
+// ---------- teclado ----------
+const sink = $("sink");
+let lastKD = 0;
+const SPECIAL = { Enter: "Enter", Backspace: "Backspace", Tab: "Tab", Escape: "Escape", Delete: "Delete",
+                  ArrowUp: "ArrowUp", ArrowDown: "ArrowDown", ArrowLeft: "ArrowLeft", ArrowRight: "ArrowRight" };
+
+sink.addEventListener("keydown", e => {
+  if (e.ctrlKey || e.metaKey) return;                         // atalhos (Ctrl+V cola através do beforeinput)
+  const k = SPECIAL[e.key];
+  if (k) { e.preventDefault(); lastKD = Date.now(); send({ t: "special", k }); }
+});
+sink.addEventListener("beforeinput", e => {
+  const t = e.inputType;
+  if (t === "insertText" && e.data) { e.preventDefault(); send({ t: "key", s: e.data }); }
+  else if (t === "insertFromPaste") { e.preventDefault(); const s = e.dataTransfer ? e.dataTransfer.getData("text") : ""; if (s) send({ t: "key", s }); }
+  else if (t === "deleteContentBackward" && Date.now() - lastKD > 80) { e.preventDefault(); send({ t: "special", k: "Backspace" }); }
+  else if ((t === "insertLineBreak" || t === "insertParagraph") && Date.now() - lastKD > 80) { e.preventDefault(); send({ t: "special", k: "Enter" }); }
+});
+sink.addEventListener("compositionend", e => { if (e.data) send({ t: "key", s: e.data }); sink.value = ""; });
+$("kb").onclick = () => sink.focus();
+document.addEventListener("click", e => { if (!$("ctl").hidden && e.target.id !== "pad") sink.focus(); });
+
+// ---------- rato (PC) ----------
+const pad = $("pad");
+let mx = 0, my = 0, raf = 0;
+function flush() { raf = 0; if (mx || my) { send({ t: "move", dx: mx, dy: my }); mx = my = 0; } }
+function queueMove(dx, dy) { mx += dx; my += dy; if (!raf) raf = requestAnimationFrame(flush); }
+
+pad.addEventListener("click", () => { if (pad.requestPointerLock && !("ontouchstart" in window)) pad.requestPointerLock(); sink.focus(); });
+document.addEventListener("pointerlockchange", () => pad.classList.toggle("lock", document.pointerLockElement === pad));
+pad.addEventListener("mousemove", e => { if (document.pointerLockElement === pad) queueMove(e.movementX, e.movementY); });
+pad.addEventListener("mousedown", e => {
+  if (document.pointerLockElement !== pad) return;
+  e.preventDefault(); if (e.button === 2) send({ t: "rclick" }); else if (e.button === 0) send({ t: "down" });
+});
+pad.addEventListener("mouseup", e => { if (document.pointerLockElement === pad && e.button === 0) send({ t: "up" }); });
+pad.addEventListener("wheel", e => { e.preventDefault(); send({ t: "scroll", dx: -e.deltaX / 20, dy: -e.deltaY / 20 }); }, { passive: false });
+pad.addEventListener("contextmenu", e => e.preventDefault());
+
+// ---------- trackpad (telemóvel / tablet) ----------
+let tx = 0, ty = 0, t0 = 0, moved = 0, fingers = 0;
+pad.addEventListener("touchstart", e => {
+  fingers = Math.max(fingers, e.touches.length);
+  tx = e.touches[0].clientX; ty = e.touches[0].clientY;
+  if (e.touches.length === 1) { t0 = Date.now(); moved = 0; fingers = 1; }
+}, { passive: true });
+pad.addEventListener("touchmove", e => {
+  const t = e.touches[0], dx = t.clientX - tx, dy = t.clientY - ty; tx = t.clientX; ty = t.clientY;
+  moved += Math.abs(dx) + Math.abs(dy);
+  if (e.touches.length >= 2) send({ t: "scroll", dx: dx / 8, dy: dy / 8 });
+  else queueMove(dx * 1.6, dy * 1.6);
+  e.preventDefault();
+}, { passive: false });
+pad.addEventListener("touchend", e => {
+  if (e.touches.length === 0) {
+    if (moved < 8 && Date.now() - t0 < 300) send({ t: fingers >= 2 ? "rclick" : "click" });
+    fingers = 0;
+  }
 });
 </script>
 </body>
